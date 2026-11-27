@@ -1,0 +1,11 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+dist/
+build/
+*.jsonl
+*.log
+*.csv
+*.o
+cpp/salbotile_runner

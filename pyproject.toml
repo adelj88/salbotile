@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "salbotile"
+version = "0.1.0"
+description = "Surrogate-guided TensileLite kernel tuner powered by SALBO (Batch SMAC + Laplace-EIC + SAEA)"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.10"
+dependencies = [
+    "numpy>=1.22",
+    "pyyaml>=6.0",
+    "salbo>=0.1.0",
+]
+
+[project.optional-dependencies]
+export = ["msgpack>=1.0"]
+dev = ["pytest>=7.0"]
+
+[project.scripts]
+salbotile = "salbotile.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
