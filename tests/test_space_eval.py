@@ -16,7 +16,7 @@ from salbotile import (
     read_scores_csv,
     select_winners,
 )
-from salbotile.evaluation import scores_to_outcomes
+from salbotile.evaluation import evaluate_solutions, scores_to_outcomes
 
 
 def test_config_parsing_defaults_and_invalid_values() -> None:
@@ -124,3 +124,68 @@ def test_scores_to_outcomes_and_winner_selection_with_failures() -> None:
     assert select_winners(obs, soo=True) == [{"id": 0}]
     # All-infeasible returns empty cleanly.
     assert select_winners([obs[2]], soo=False) == []
+
+
+def test_evaluate_solutions_handles_inplace_kernel_writer_drops(tmp_path) -> None:
+    """When TensileLite's KernelWriter mutates `solutions` in place to drop invalid kernels, alignment holds."""
+
+    class _Sol:
+        def __init__(self, name: str) -> None:
+            self.name = name
+            self.solIdx = -1
+
+    csv_path = tmp_path / "00_Final.csv"
+
+    def _runner(sols, **_kwargs):
+        # Simulate KernelWriter dropping candidate 1 in place before benchmarking.
+        sols.pop(1)
+        csv_path.write_text("SizeI,sol_0,sol_2\n128,100.0,300.0\n256,150.0,350.0\n")
+        return str(csv_path), 0
+
+    ev = evaluate_solutions(
+        [{"id": 0}, {"id": 1}, {"id": 2}],
+        solution_builder=lambda cfgs: [_Sol(f"sol_{c['id']}") for c in cfgs],
+        solution_namer=lambda s: s.name,
+        benchmark_runner=_runner,
+    )
+    assert ev.scores.shape == (2, 3)
+    assert np.allclose(ev.scores[:, 0], [100.0, 150.0])
+    assert np.allclose(ev.scores[:, 1], [-1.0, -1.0])
+    assert np.allclose(ev.scores[:, 2], [300.0, 350.0])
+    assert ev.n_built == 2 and ev.n_valid == 2
+    assert ev.returncode == 0
+
+
+def test_evaluate_solutions_propagates_nonzero_returncode_for_validation_failures(tmp_path) -> None:
+    """BatchEvaluation propagates tensilelite-client returncode so predicate skips (rc=0) stay distinct from validation failures (rc>0)."""
+
+    class _Sol:
+        def __init__(self, name: str) -> None:
+            self.name = name
+            self.solIdx = -1
+
+    csv_path = tmp_path / "00_Final.csv"
+
+    def _runner_rc(rc: int):
+        def _run(sols, **_kwargs):
+            csv_path.write_text("SizeI,sol_0,sol_1\n128,100.0,-1.0\n256,150.0,350.0\n")
+            return str(csv_path), rc
+
+        return _run
+
+    ev_ok = evaluate_solutions(
+        [{"id": 0}, {"id": 1}],
+        solution_builder=lambda cfgs: [_Sol(f"sol_{c['id']}") for c in cfgs],
+        solution_namer=lambda s: s.name,
+        benchmark_runner=_runner_rc(0),
+    )
+    assert ev_ok.returncode == 0
+    assert bool(np.any(ev_ok.scores[:, 1] > 0.0))
+
+    ev_fail = evaluate_solutions(
+        [{"id": 0}, {"id": 1}],
+        solution_builder=lambda cfgs: [_Sol(f"sol_{c['id']}") for c in cfgs],
+        solution_namer=lambda s: s.name,
+        benchmark_runner=_runner_rc(36),
+    )
+    assert ev_fail.returncode == 36

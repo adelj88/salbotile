@@ -1,13 +1,14 @@
 # SalboTile
 
-SalboTile is a capability-driven [TensileLite](https://github.com/ROCm/rocm-libraries) kernel tuner and `OptimizationBackend` built on [SALBO](https://github.com/adelj88/salbo) (Batch SMAC, Laplace-EIC, and SAEA). It targets TensileLite (`hipBLASLt`, `hipSPARSELt`, and modern `rocBLAS` paths routed through `hipBLASLt`), not legacy classic Tensile.
+SalboTile is a runtime-discovering [TensileLite](https://github.com/ROCm/rocm-libraries) kernel tuner and `OptimizationBackend` built on [SALBO](https://github.com/adelj88/salbo) (Penalized-Infeasible Random Forest, Laplace-EIC, `LinkageEDA`, and parallel Thompson sampling). It targets TensileLite (`hipBLASLt`, `hipSPARSELt`, and modern `rocBLAS` paths routed through `hipBLASLt`), not legacy classic Tensile.
 
 ## Purpose
 
 This repository aims to:
 
-- Remove manual YAML hand-pruning from TensileLite tuning by querying TensileLite's `isaInfoMap` and searching wide hardware-valid spaces automatically (~5M configurations).
-- Model both throughput and failures (register spills, validator rejections, launch errors, and numerical mismatches) online via Random Forest surrogates and `LaplaceFeasibility` without hardcoding architecture rules.
+- Eliminate manual YAML hand-pruning and hardcoded knob lists by discovering every active `ValidParameters` knob and valid hardware tile directly from TensileLite at runtime (assembly-stream diff + live GPU smoke validation, cached per `(arch, ProblemType)`).
+- Automatically pick up any active TensileLite tuning knobs across dtypes (`fp16`, `bf16`, `fp32`, `fp64`, `i8`, `fp8`, `bf8`) and layouts (`NN`, `NT`, `TN`, `TT`) without code changes.
+- Model both throughput and failures (register spills, validator rejections, launch errors, and numerical mismatches) online via Random Forest surrogates, `LaplaceFeasibility`, and `LinkageEDA`.
 - Cut multi-shape tuning wall time via selective `(kernel, shape)` scheduling, an incremental `.o` object cache, a persistent C++ runner linked to `libtensilelite-client-common.a`, and a zero-compile cross-sweep of compiled kernels.
 - Support atomic checkpoint/resume (`step-XX__salbo.jsonl`) and standalone deployment (`HIPBLASLT_TENSILE_LIBPATH`) without rebuilding ROCm, while remaining compatible with custom TensileLite YAMLs.
 
@@ -17,10 +18,10 @@ In conventional TensileLite tuning, Cartesian parameter grids grow combinatorial
 
 SalboTile addresses this through four components:
 
-- Capability-driven space generation (`autospace.py`): detects the GPU at `--device`, queries TensileLite's `isaInfoMap`, and constructs a broad valid `ForkParameters` space for the requested dtype, layout, and optional bias/activation epilogues.
-- Positive and negative surrogate modeling (`selective.py`, `backend.py`): fits a Random Forest on log GFLOPS and a `LaplaceFeasibility` classifier on infeasible outcomes (`EIC = EI * P_smooth(feasible)`). On multi-shape suites, `ask_multi_context` with cost cooling (`EI / cost^alpha`) times informative `(kernel, shape)` pairs and finishes with a zero-compile cross-sweep of top compiled kernels across all shapes.
-- Persistent C++ runner (`cpp/salbotile_runner.cpp`, `runner.py`): links directly against TensileLite's `libtensilelite-client-common.a` (`parse_args`, `ClientProblemFactory`, `DataInitialization`, `ReferenceValidator`, rotating buffers, and solution predicates/`MaxWorkspaceSize` guards). GPU buffers stay allocated across rounds, and `ReferenceValidator` spot-checks 32 elements online so silently wrong kernels are rejected and learned during search.
-- Incremental build cache and library export (`cache.py`, `export.py`): compiles each unique kernel at most once, relinks rounds with `ld.lld`, verifies final winners with Tensile's validation pass, and optionally runs `TensileCreateLibrary --library-format=msgpack` to build a standalone `HIPBLASLT_TENSILE_LIBPATH` directory.
+- Runtime zero-hardcoding parameter discovery (`autospace.py`): detects the GPU at `--device`, probes supported `MatrixInstruction` / SIMT geometries via `Tensile + amdclang++`, perturbs every key in TensileLite's `ValidParameters` in crash-isolated forked workers to find knobs that alter emitted assembly or `InternalSupportParams` dispatch, and runs a one-time GPU smoke-validation pass on three complementary shapes (`2048^3`, `256x256x4096`, `768x1536x1024`) to drop broken or inert values automatically (cached on disk per `(arch, ProblemType)`).
+- Positive and negative surrogate modeling (`selective.py`, `backend.py`): fits a penalized-infeasible Random Forest on log GFLOPS, a `LaplaceFeasibility` classifier on infeasible outcomes (`EIC = EI * P_smooth(feasible)`), and coordinate-factored `LinkageEDA`. On multi-shape suites, `ask_multi_context` with cost cooling (`EI / cost^alpha`) times informative `(kernel, shape)` pairs and finishes with a zero-compile cross-sweep of top compiled kernels across all shapes.
+- Persistent C++ runner (`cpp/salbotile_runner.cpp`, `runner.py`): links directly against TensileLite's `libtensilelite-client-common.a` (`parse_args`, `ClientProblemFactory`, `DataInitialization`, `ReferenceValidator`, rotating buffers, and solution predicates/`MaxWorkspaceSize` guards). Before timing each solution, it resets GPU output buffer `D` and runs a clean 1-launch `ReferenceValidator` check (matching `tensilelite-client`'s lifecycle) so broken kernels are rejected immediately and learned during search.
+- Incremental build cache and library export (`cache.py`, `export.py`): compiles each unique kernel at most once, relinks rounds with `ld.lld`, verifies final winners with Tensile's validation pass (preserving valid per-shape specialists when `tensilelite-client` exits with `returncode=0`), and optionally runs `TensileCreateLibrary --library-format=msgpack` to build a standalone `HIPBLASLT_TENSILE_LIBPATH` directory.
 
 ### Comparison with Stock TensileLite and Ductile
 
@@ -163,13 +164,13 @@ salbotile --tensile-path /path/to/tensilelite examples/sample_gemm_salbotile.yam
 | `n_estimators` | `80` | Trees in performance and feasibility Random Forests |
 | `min_samples_leaf` | `2` | Minimum samples per RF leaf |
 | `xi` | `0.01` | Expected Improvement exploration margin |
-| `batch_strategy` | `"auto"` | `"auto"`, `"constant_liar"`, or `"thompson"` |
+| `batch_strategy` | `"auto"` | `"auto"` or `"thompson"` |
 | `n_elements_to_validate` | `0` | `NumElementsToValidate` during final winner verification (`salbotile` CLI defaults to `128`) |
 | `resume` | `true` | Resume from `step-XX__salbo.jsonl` if present |
 
 ### Unit Tests
 
-All 15 module and workflow tests run on CPU without requiring a GPU or TensileLite build:
+All 19 module and workflow tests run on CPU without requiring a GPU or TensileLite build:
 
 ```bash
 PYTHONPATH=/path/to/salbo/src:src pytest -v tests/
@@ -177,17 +178,17 @@ PYTHONPATH=/path/to/salbo/src:src pytest -v tests/
 
 ## Performance Results
 
-36-shape FP16 TN suite on Radeon RX 7900 GRE (`gfx1100`, `validate=128`, 8 compile threads), comparing `salbotile` (`budget=1728`, `batch_size=32`, 3 seeds: `0`, `42`, `99`) against `ductile` (`64x4`):
+36-shape FP16 TN and 12-shape FP32 NN suites on Radeon RX 7900 GRE (`gfx1100`, `validate=128`, 8 compile threads), comparing `salbotile` (`budget=1728` / `576`, `batch_size=32`, default seed) against `ductile` (`64x4`):
 
-| Backend / Mode | Space | Builds | GPU Evals | Mean GFLOPS | Peak GFLOPS | 3-Seed Spread | Median Delta | Wall Time |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| `salbotile` (matched YAML) | 217k | 302-337 | ~3,650 | 49,235 (+5.2%) | 75,559 (+5.3%) | 2.49% | +5.9% | 122-140 s |
-| `salbotile` (zero-YAML auto) | 10.1M | 343-425 | ~3,800 | 49,043 (+4.7%) | 79,690 (+11.1%) | 3.59% | +3.3% | 145-166 s |
-| `ductile` (64x4) | 217k | 236 | 9,288 | 46,824 | 71,751 | single run | baseline | 110 s |
+| Suite | Backend / Mode | Space | Builds | GPU Evals | Mean GFLOPS | Peak GFLOPS | Wall Time |
+|---|---|---:|---:|---:|---:|---:|---:|
+| 36-shape `fp16 TN` | `salbotile` (zero-YAML auto) | 10.8B | 510 | 3,056 | 50,647 (+8.2%) | 84,526 (+17.8%) | 195 s |
+| 36-shape `fp16 TN` | `ductile` (64x4, 18-knob YAML) | 217k | 236 | 9,288 | 46,824 | 71,751 | 110 s |
+| 12-shape `fp32 NN` | `salbotile` (zero-YAML auto) | 2.6B | 154 | 700 | 17,187 (+1.1%) | 21,976 (+4.8%) | 54 s |
+| 12-shape `fp32 NN` | `ductile` (64x4, same auto space) | 2.6B | 216 | 2,592 | 16,995 | 20,973 | 113 s |
 
-- Matched YAML: beat `ductile` on 3/3 seeds (up to 33 wins / 3 ties / 0 losses, worst `-0.1%`) with ~2.5x fewer GPU evaluations.
-- Zero-YAML auto: searched a 46x wider `1..8 x 1..8` space with no manual YAML, stayed within 0.4% of matched YAML, and found a 79,690 GFLOPS peak kernel.
-- Wall time and validation: `salbotile` validates online via `ReferenceValidator` and stabilizes short-kernel timings (`MinFlopsPerSync` + clock wake-up, < 1.9% same-seed drift); `ductile` skips search-time validation (dropping 4/13 winners at final verify). Extra wall time is CPU kernel compilation at 8 threads (scales with `--jobs`).
+- Zero-hardcoding discovery: first-time `ValidParameters` assembly + GPU smoke-validation runs once per `(arch, ProblemType)` and caches on disk (~0.01 s on subsequent runs), automatically pruning broken and inert flags while discovering high-impact knobs (`1LDSBuffer`, `LocalWritePerMfma`, `DepthU`, `WaveSeparateGlobalReadA`, `LdsPadB`, `StreamK`, `GlobalSplitU`, `UseDualFMAC`) and non-power-of-2 tiles.
+- Validation and efficiency: `salbotile` validates every kernel online via `ReferenceValidator` with per-solution output-buffer resets (`ERR2=0` across all verified winners), using ~3x fewer GPU evaluations than `ductile` on 36-shape `fp16 TN` and finishing 2.1x faster on 12-shape `fp32 NN`.
 - Coverage and export: verified with `validate=128` across `fp16`, `bf16`, `fp32`, `fp64`, and `i8` (`NN`, `NT`, `TN`, `TT`), and `--export-libpath` verified live against stock `libhipblaslt.so` (`MAX_ERR=0.000000`).
 
 ## Tested Hardware

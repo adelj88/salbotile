@@ -301,6 +301,12 @@ struct PersistentClientServer
 
             if(cached_prob_idx != prob_idx || cached_inputs.empty())
             {
+                data_init->preProblem(problem);
+                if(validator && do_validate)
+                {
+                    validator->preProblem(problem);
+                    validated_prob_idx = prob_idx;
+                }
                 auto   base_inputs = data_init->prepareGPUInputs(problem);
                 size_t max_rot     = static_cast<size_t>(std::max(n_warm, n_iters));
                 cached_inputs
@@ -311,27 +317,55 @@ struct PersistentClientServer
                     cached_inputs.clear();
                     return "ERR rotating_sync_failed";
                 }
-                // DataInitialization shares one host reference buffer across problems, so refresh
-                // ReferenceValidator whenever the active problem index changes (SolveCPU computes
-                // only num-elements-to-validate elements).
-                if(validator && do_validate)
-                {
-                    validator->preProblem(problem);
-                }
                 cached_prob_idx = prob_idx;
             }
             else if(validator && do_validate && validated_prob_idx != prob_idx)
             {
                 validator->preProblem(problem);
-            }
-            if(validator && do_validate)
-            {
                 validated_prob_idx = prob_idx;
             }
 
             if(cached_inputs.empty())
             {
                 return "ERR empty_inputs";
+            }
+
+            // Validate against freshly reset GPU output D before timing (matching
+            // tensilelite-client's lifecycle) so stale output from an earlier valid kernel on the
+            // same shape can never mask a broken kernel that skips writes or early-exits.
+            bool run_val     = validator && do_validate;
+            int  errs_before = run_val ? validator->error() : 0;
+            if(run_val)
+            {
+                data_init->preSolution(solution.get());
+                validator->preSolution(solution.get());
+                auto fresh_inputs = data_init->prepareGPUInputs(problem);
+                if(hipDeviceSynchronize() != hipSuccess)
+                {
+                    return "ERR val_prepare_sync_failed";
+                }
+                auto val_kernels = solution->solve(*problem, *fresh_inputs, *hardware, nullptr, 0, stream);
+                if(val_kernels.empty())
+                {
+                    return "ERR solve_empty";
+                }
+                hipError_t verr = adapter->launchKernels(val_kernels, stream, nullptr, nullptr);
+                if(verr != hipSuccess)
+                {
+                    return "ERR val_launch_failed";
+                }
+                if(hipStreamSynchronize(stream) != hipSuccess)
+                {
+                    return "ERR val_sync_failed";
+                }
+                TensileLite::Client::TimingEvents empty_events(0, 0);
+                validator->postWarmup(empty_events, empty_events, stream);
+                validator->validateWarmups(fresh_inputs, empty_events, empty_events);
+                validator->postSolution();
+                if(validator->error() > errs_before)
+                {
+                    return "ERR validation_failed";
+                }
             }
 
             std::vector<std::vector<TensileLite::KernelInvocation>> slot_kernels;
@@ -347,13 +381,6 @@ struct PersistentClientServer
             }
 
             size_t num_slots = slot_kernels.size();
-
-            bool run_val     = validator && do_validate;
-            int  errs_before = run_val ? validator->error() : 0;
-            if(run_val)
-            {
-                validator->preSolution(solution.get());
-            }
 
             // After CPU compile pauses (>100 ms idle), wake GPU boost clocks (~20 ms) before
             // timing so the first kernels of a round are not measured at idle P-state frequencies.
@@ -424,21 +451,6 @@ struct PersistentClientServer
             }
             last_eval_end = std::chrono::steady_clock::now();
             has_last_eval = true;
-
-            // Spot-check numerical correctness after timing via TensileLite's ReferenceValidator
-            // so silently broken kernels are rejected online and learned by LaplaceFeasibility.
-            if(run_val)
-            {
-                size_t last_slot = static_cast<size_t>(n_iters - 1) % num_slots;
-                TensileLite::Client::TimingEvents empty_events(0, 0);
-                validator->postWarmup(empty_events, empty_events, stream);
-                validator->validateWarmups(cached_inputs[last_slot], empty_events, empty_events);
-                validator->postSolution();
-                if(validator->error() > errs_before)
-                {
-                    return "ERR validation_failed";
-                }
-            }
 
             float elapsed_ms = 0.0f;
             if(hipEventElapsedTime(&elapsed_ms, ev_start, ev_stop) != hipSuccess

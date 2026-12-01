@@ -41,6 +41,7 @@ def build_search_space(
     fork_params: Mapping[str, Sequence[Any]],
     *,
     validator: Callable[[Config], bool] | None = None,
+    defaults: Mapping[str, Any] | None = None,
 ) -> SearchSpace:
     """Convert a TensileLite forkParams mapping into a typed `salbo.SearchSpace`.
 
@@ -70,6 +71,10 @@ def build_search_space(
         else:
             params.append(ChoiceParam(name, values))
 
+    import inspect
+
+    if defaults is not None and "defaults" in inspect.signature(SearchSpace.__init__).parameters:
+        return SearchSpace(params, validator=validator, defaults=defaults)
     return SearchSpace(params, validator=validator)
 
 

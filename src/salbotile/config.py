@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from typing import Any, Mapping
 
 
-VALID_BATCH_STRATEGIES = ("auto", "constant_liar", "thompson")
+VALID_BATCH_STRATEGIES = ("auto", "thompson")
 VALID_ACQUISITION_MODES = ("max", "mean", "min")
 
 DEFAULT_BUDGET = 256
@@ -60,6 +60,8 @@ class SalboBackendConfig:
     # Surrogate & search parameters.
     n_estimators: int = DEFAULT_N_ESTIMATORS
     min_samples_leaf: int = DEFAULT_MIN_SAMPLES_LEAF
+    max_features: str | float | int | None = None
+    extra_trees: bool = False
     xi: float = DEFAULT_XI
     laplace_prior: float = DEFAULT_LAPLACE_PRIOR
     batch_strategy: str = "auto"
@@ -73,6 +75,7 @@ class SalboBackendConfig:
     n_elements_to_validate: int = DEFAULT_ELEMENTS_TO_VALIDATE
     resume: bool = True
     verbose: bool = True
+    param_defaults: dict[str, Any] | None = None
     extra: dict[str, Any] = field(default_factory=dict)
 
     @property
@@ -121,6 +124,8 @@ class SalboBackendConfig:
 
         n_estimators = int(cfg.pop("n_estimators", DEFAULT_N_ESTIMATORS))
         min_samples_leaf = int(cfg.pop("min_samples_leaf", DEFAULT_MIN_SAMPLES_LEAF))
+        max_features = cfg.pop("max_features", None)
+        extra_trees = bool(cfg.pop("extra_trees", False))
         xi = float(cfg.pop("xi", DEFAULT_XI))
         laplace_prior = float(cfg.pop("laplace_prior", DEFAULT_LAPLACE_PRIOR))
         batch_strategy = str(cfg.pop("batch_strategy", "auto")).strip().lower()
@@ -135,6 +140,8 @@ class SalboBackendConfig:
         )
         resume = bool(cfg.pop("resume", True))
         verbose = bool(cfg.pop("verbose", True))
+        raw_defaults = cfg.pop("param_defaults", None)
+        param_defaults = dict(raw_defaults) if isinstance(raw_defaults, Mapping) else None
 
         if budget <= 0:
             raise ValueError(f"SalboBackendConfig: budget must be positive, got {budget}")
@@ -209,6 +216,8 @@ class SalboBackendConfig:
             weights=weights,
             n_estimators=n_estimators,
             min_samples_leaf=min_samples_leaf,
+            max_features=max_features,
+            extra_trees=extra_trees,
             xi=xi,
             laplace_prior=laplace_prior,
             batch_strategy=batch_strategy,
@@ -220,5 +229,6 @@ class SalboBackendConfig:
             n_elements_to_validate=n_elements_to_validate,
             resume=resume,
             verbose=verbose,
+            param_defaults=param_defaults,
             extra=cfg,
         )

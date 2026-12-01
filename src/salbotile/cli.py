@@ -292,9 +292,10 @@ def _run_auto_tune(argv: list[str]) -> None:
         activation=args.activation,
     )
     write_tuning_yaml(config_dict, yaml_path)
+    n_knobs = len(config_dict["BenchmarkProblems"][0][1]["ForkParameters"])
     print(
         f"# salbotile: arch={arch} device={args.device} dtype={args.dtype} trans={args.trans} "
-        f"shapes={len(shapes)} mode={'selective' if selective else 'full'} -> {yaml_path}",
+        f"shapes={len(shapes)} knobs={n_knobs} mode={'selective' if selective else 'full'} -> {yaml_path}",
         flush=True,
     )
     if args.dry_run:

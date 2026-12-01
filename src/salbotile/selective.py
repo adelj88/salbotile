@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import os
 from pathlib import Path
 import time
 from typing import Any, Callable, Sequence
@@ -155,22 +156,38 @@ def run_selective_optimization(
         context_keys=CONTEXT_KEYS,
         log_context_keys=LOG_CONTEXT_KEYS,
     )
+    import inspect
+
+    rf_jobs = cfg.n_jobs
+    if rf_jobs == 1 and len(space.params) > 15:
+        rf_jobs = min(4, max(1, os.cpu_count() or 1))
+    rf_kwargs: dict[str, Any] = {
+        "n_estimators": cfg.n_estimators,
+        "min_samples_leaf": cfg.min_samples_leaf,
+        "log_transform": True,
+        "n_jobs": rf_jobs,
+    }
+    rf_sig = inspect.signature(RandomForestSurrogate.__init__).parameters
+    if cfg.max_features is not None and "max_features" in rf_sig:
+        rf_kwargs["max_features"] = cfg.max_features
+    if cfg.extra_trees and "extra_trees" in rf_sig:
+        rf_kwargs["extra_trees"] = True
+
+    feas_kwargs: dict[str, Any] = {
+        "n_estimators": cfg.n_estimators,
+        "min_samples_leaf": cfg.min_samples_leaf,
+        "prior": cfg.laplace_prior,
+        "n_jobs": rf_jobs,
+    }
+    if cfg.max_features is not None and "max_features" in inspect.signature(LaplaceFeasibility.__init__).parameters:
+        feas_kwargs["max_features"] = cfg.max_features
+
     opt = Optimizer(
         space,
         minimize=False,
         encoder=encoder,
-        surrogate=RandomForestSurrogate(
-            n_estimators=cfg.n_estimators,
-            min_samples_leaf=cfg.min_samples_leaf,
-            log_transform=True,
-            n_jobs=cfg.n_jobs,
-        ),
-        feasibility=LaplaceFeasibility(
-            n_estimators=cfg.n_estimators,
-            min_samples_leaf=cfg.min_samples_leaf,
-            prior=cfg.laplace_prior,
-            n_jobs=cfg.n_jobs,
-        ),
+        surrogate=RandomForestSurrogate(**rf_kwargs),
+        feasibility=LaplaceFeasibility(**feas_kwargs),
         acquisition=PortfolioEI(xi=cfg.xi, mode=cfg.resolved_mode, cost_fn=cost_fn),
         batch=BatchSelector(strategy=cfg.batch_strategy),
         store=store,
@@ -213,10 +230,15 @@ def run_selective_optimization(
 
         remaining = cfg.budget - len(opt.observations)
         step = min(cfg.batch_size, remaining)
+        effective_cands_per_ctx = (
+            min(cfg.candidates_per_context, 32)
+            if len(space.params) > 15
+            else cfg.candidates_per_context
+        )
         proposed = opt.ask_multi_context(
             contexts,
             n=step,
-            candidates_per_context=cfg.candidates_per_context,
+            candidates_per_context=effective_cands_per_ctx,
             max_per_context=effective_max_per_ctx,
         )
         if not proposed:
@@ -293,6 +315,13 @@ def run_selective_optimization(
                     f"without >{cfg.tol:.4f} relative improvement."
                 )
                 break
+
+    if hasattr(opt, "parameter_importances"):
+        top_imps = opt.parameter_importances()[:8]
+        if top_imps:
+            summary_str = ", ".join(f"{name}={val:.2f}" for name, val in top_imps if val >= 0.01)
+            if summary_str:
+                emit(f"# SalboBackend (selective): top discovered knobs: {summary_str}")
 
     if cfg.cross_sweep_top_k > 0 and len(contexts) >= 2:
         _run_zero_compile_cross_sweep(

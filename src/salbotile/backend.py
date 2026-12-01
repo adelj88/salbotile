@@ -207,7 +207,11 @@ class SalboBackend(OptimizationBackend):
             with open(log_path, "a", encoding="utf-8") as handle:
                 handle.write(msg + "\n")
 
-        space = build_search_space(fork_params, validator=validator)
+        space = build_search_space(
+            fork_params,
+            validator=validator,
+            defaults=cfg.param_defaults,
+        )
 
         if cfg.selective_shapes:
             shapes = self._extract_shapes(benchmark_step)
@@ -226,7 +230,9 @@ class SalboBackend(OptimizationBackend):
                         debug_config=debug_config,
                         isa_info_map=isa_info_map,
                         runner_bin=cfg.runner_bin,
-                        search_validate_elements=min(128, cfg.n_elements_to_validate),
+                        search_validate_elements=(
+                            128 if cfg.n_elements_to_validate < 0 else min(128, cfg.n_elements_to_validate)
+                        ),
                     )
                     pair_eval = owned_runner
                 try:
@@ -320,7 +326,9 @@ class SalboBackend(OptimizationBackend):
                 debug_config=debug_config,
                 isa_info_map=isa_info_map,
                 runner_bin=cfg.runner_bin,
-                search_validate_elements=min(128, cfg.n_elements_to_validate),
+                search_validate_elements=(
+                    128 if cfg.n_elements_to_validate < 0 else min(128, cfg.n_elements_to_validate)
+                ),
             )
             log_line(
                 f"# SalboBackend: Using persistent runner '{persistent_full_runner._server.runner_bin}' "
@@ -502,7 +510,13 @@ class SalboBackend(OptimizationBackend):
                 benchmark_runner=benchmark_runner,
                 source_path=source_path,
             )
-            passed_mask = np.all(np.isfinite(ev.scores) & (ev.scores > 0.0), axis=0)
+            # When tensilelite-client exits with returncode == 0 (zero validation failures), `-1.0`
+            # entries are clean runtime predicate skips on incompatible shapes (e.g. a split-K or
+            # large-tile specialist); preserve every specialist that ran validly on >= 1 shape.
+            if ev.returncode == 0:
+                passed_mask = np.any(np.isfinite(ev.scores) & (ev.scores > 0.0), axis=0)
+            else:
+                passed_mask = np.all(np.isfinite(ev.scores) & (ev.scores > 0.0), axis=0)
             n_passed = int(np.sum(passed_mask))
             failed_keys = {
                 canonical_key(winners[i]) for i in range(len(winners)) if not passed_mask[i]
@@ -544,7 +558,10 @@ class SalboBackend(OptimizationBackend):
                     benchmark_runner=benchmark_runner,
                     source_path=source_path,
                 )
-                passed2 = np.all(np.isfinite(ev2.scores) & (ev2.scores > 0.0), axis=0)
+                if ev2.returncode == 0:
+                    passed2 = np.any(np.isfinite(ev2.scores) & (ev2.scores > 0.0), axis=0)
+                else:
+                    passed2 = np.all(np.isfinite(ev2.scores) & (ev2.scores > 0.0), axis=0)
                 if int(np.sum(passed2)) == 0:
                     printExit("SalboBackend: No solutions passed the verification stage")
                 elif int(np.sum(passed2)) < len(surviving):

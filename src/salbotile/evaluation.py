@@ -20,10 +20,11 @@ INVALID_SCORE = -1.0
 class BatchEvaluation:
     """Result of building and benchmarking one batch of candidate configs."""
 
-    scores: np.ndarray  # shape (n_sizes, n_candidates); <= 0 indicates failure
+    scores: np.ndarray  # shape (n_sizes, n_candidates); <= 0 indicates failure or predicate skip
     n_built: int
     n_valid: int
     results_filename: str | None
+    returncode: int = 0
 
 
 def read_scores_csv(results_filename: str, expected_cols: Sequence[str]) -> np.ndarray:
@@ -107,7 +108,20 @@ def evaluate_solutions(
     if source_path and os.path.isdir(source_path):
         shutil.rmtree(source_path)
 
-    results_filename, _ = benchmark_runner(solutions, isCached=False, buildOnly=False)
+    results_filename, returncode = benchmark_runner(solutions, isCached=False, buildOnly=False)
+    rc = int(returncode) if returncode is not None else 0
+    # TensileLite's benchmarkSolutions may drop invalid kernels from `solutions` in place during
+    # KernelWriter; align scores using each surviving solution's original candidate index.
+    surviving_indices = [int(getattr(sol, "solIdx", idx)) for idx, sol in enumerate(solutions)]
+    if not solutions:
+        empty = np.full((1, len(candidates)), INVALID_SCORE, dtype=np.float64)
+        return BatchEvaluation(
+            scores=empty,
+            n_built=0,
+            n_valid=0,
+            results_filename=results_filename,
+            returncode=rc,
+        )
     expected_cols = [solution_namer(sol) for sol in solutions]
     if len(set(expected_cols)) != len(expected_cols):
         raise ValueError("Duplicate solution names detected in expected results columns")
@@ -118,7 +132,7 @@ def evaluate_solutions(
 
     n_sizes = raw_scores.shape[0]
     aligned = np.full((n_sizes, len(candidates)), INVALID_SCORE, dtype=np.float64)
-    aligned[:, solution_indices] = raw_scores
+    aligned[:, surviving_indices] = raw_scores
 
     valid_cols = int(np.sum(np.all(np.isfinite(aligned) & (aligned > 0.0), axis=0)))
     return BatchEvaluation(
@@ -126,6 +140,7 @@ def evaluate_solutions(
         n_built=len(solutions),
         n_valid=valid_cols,
         results_filename=results_filename,
+        returncode=rc,
     )
 
 
