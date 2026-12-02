@@ -287,9 +287,7 @@ class SalboBackend(OptimizationBackend):
             acquisition=PortfolioEI(xi=cfg.xi, mode=cfg.resolved_mode),
             search=AutoSearch(
                 exact_threshold=cfg.exact_threshold,
-                pop_size=cfg.saea_pop_size,
-                n_gens=cfg.saea_n_gens,
-                mut_rate=cfg.saea_mut_rate,
+                pool_size=cfg.pool_size,
             ),
             batch=BatchSelector(strategy=cfg.batch_strategy),
             store=store,

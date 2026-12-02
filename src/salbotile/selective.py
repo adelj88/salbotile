@@ -156,38 +156,25 @@ def run_selective_optimization(
         context_keys=CONTEXT_KEYS,
         log_context_keys=LOG_CONTEXT_KEYS,
     )
-    import inspect
-
     rf_jobs = cfg.n_jobs
     if rf_jobs == 1 and len(space.params) > 15:
         rf_jobs = min(4, max(1, os.cpu_count() or 1))
-    rf_kwargs: dict[str, Any] = {
-        "n_estimators": cfg.n_estimators,
-        "min_samples_leaf": cfg.min_samples_leaf,
-        "log_transform": True,
-        "n_jobs": rf_jobs,
-    }
-    rf_sig = inspect.signature(RandomForestSurrogate.__init__).parameters
-    if cfg.max_features is not None and "max_features" in rf_sig:
-        rf_kwargs["max_features"] = cfg.max_features
-    if cfg.extra_trees and "extra_trees" in rf_sig:
-        rf_kwargs["extra_trees"] = True
-
-    feas_kwargs: dict[str, Any] = {
-        "n_estimators": cfg.n_estimators,
-        "min_samples_leaf": cfg.min_samples_leaf,
-        "prior": cfg.laplace_prior,
-        "n_jobs": rf_jobs,
-    }
-    if cfg.max_features is not None and "max_features" in inspect.signature(LaplaceFeasibility.__init__).parameters:
-        feas_kwargs["max_features"] = cfg.max_features
-
     opt = Optimizer(
         space,
         minimize=False,
         encoder=encoder,
-        surrogate=RandomForestSurrogate(**rf_kwargs),
-        feasibility=LaplaceFeasibility(**feas_kwargs),
+        surrogate=RandomForestSurrogate(
+            n_estimators=cfg.n_estimators,
+            min_samples_leaf=cfg.min_samples_leaf,
+            log_transform=True,
+            n_jobs=rf_jobs,
+        ),
+        feasibility=LaplaceFeasibility(
+            n_estimators=cfg.n_estimators,
+            min_samples_leaf=cfg.min_samples_leaf,
+            prior=cfg.laplace_prior,
+            n_jobs=rf_jobs,
+        ),
         acquisition=PortfolioEI(xi=cfg.xi, mode=cfg.resolved_mode, cost_fn=cost_fn),
         batch=BatchSelector(strategy=cfg.batch_strategy),
         store=store,

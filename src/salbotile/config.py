@@ -15,9 +15,7 @@ DEFAULT_N_ESTIMATORS = 80
 DEFAULT_MIN_SAMPLES_LEAF = 2
 DEFAULT_XI = 0.01
 DEFAULT_LAPLACE_PRIOR = 1.0
-DEFAULT_SAEA_POP_SIZE = 256
-DEFAULT_SAEA_N_GENS = 2
-DEFAULT_SAEA_MUT_RATE = 0.15
+DEFAULT_POOL_SIZE = 384
 DEFAULT_EXACT_THRESHOLD = 4000
 DEFAULT_N_JOBS = 1
 DEFAULT_SEED = 0
@@ -60,20 +58,16 @@ class SalboBackendConfig:
     # Surrogate & search parameters.
     n_estimators: int = DEFAULT_N_ESTIMATORS
     min_samples_leaf: int = DEFAULT_MIN_SAMPLES_LEAF
-    max_features: str | float | int | None = None
-    extra_trees: bool = False
     xi: float = DEFAULT_XI
     laplace_prior: float = DEFAULT_LAPLACE_PRIOR
     batch_strategy: str = "auto"
     exact_threshold: int = DEFAULT_EXACT_THRESHOLD
-    saea_pop_size: int = DEFAULT_SAEA_POP_SIZE
-    saea_n_gens: int = DEFAULT_SAEA_N_GENS
-    saea_mut_rate: float = DEFAULT_SAEA_MUT_RATE
+    pool_size: int = DEFAULT_POOL_SIZE
     n_jobs: int = DEFAULT_N_JOBS
 
     # TensileLite integration knobs.
     n_elements_to_validate: int = DEFAULT_ELEMENTS_TO_VALIDATE
-    resume: bool = True
+    resume: bool = False
     verbose: bool = True
     param_defaults: dict[str, Any] | None = None
     extra: dict[str, Any] = field(default_factory=dict)
@@ -124,21 +118,17 @@ class SalboBackendConfig:
 
         n_estimators = int(cfg.pop("n_estimators", DEFAULT_N_ESTIMATORS))
         min_samples_leaf = int(cfg.pop("min_samples_leaf", DEFAULT_MIN_SAMPLES_LEAF))
-        max_features = cfg.pop("max_features", None)
-        extra_trees = bool(cfg.pop("extra_trees", False))
         xi = float(cfg.pop("xi", DEFAULT_XI))
         laplace_prior = float(cfg.pop("laplace_prior", DEFAULT_LAPLACE_PRIOR))
         batch_strategy = str(cfg.pop("batch_strategy", "auto")).strip().lower()
         exact_threshold = int(cfg.pop("exact_threshold", DEFAULT_EXACT_THRESHOLD))
-        saea_pop_size = int(cfg.pop("saea_pop_size", DEFAULT_SAEA_POP_SIZE))
-        saea_n_gens = int(cfg.pop("saea_n_gens", DEFAULT_SAEA_N_GENS))
-        saea_mut_rate = float(cfg.pop("saea_mut_rate", DEFAULT_SAEA_MUT_RATE))
+        pool_size = int(cfg.pop("pool_size", DEFAULT_POOL_SIZE))
         n_jobs = int(cfg.pop("n_jobs", DEFAULT_N_JOBS))
 
         n_elements_to_validate = int(
             cfg.pop("n_elements_to_validate", DEFAULT_ELEMENTS_TO_VALIDATE)
         )
-        resume = bool(cfg.pop("resume", True))
+        resume = bool(cfg.pop("resume", False))
         verbose = bool(cfg.pop("verbose", True))
         raw_defaults = cfg.pop("param_defaults", None)
         param_defaults = dict(raw_defaults) if isinstance(raw_defaults, Mapping) else None
@@ -216,15 +206,11 @@ class SalboBackendConfig:
             weights=weights,
             n_estimators=n_estimators,
             min_samples_leaf=min_samples_leaf,
-            max_features=max_features,
-            extra_trees=extra_trees,
             xi=xi,
             laplace_prior=laplace_prior,
             batch_strategy=batch_strategy,
             exact_threshold=exact_threshold,
-            saea_pop_size=saea_pop_size,
-            saea_n_gens=saea_n_gens,
-            saea_mut_rate=saea_mut_rate,
+            pool_size=pool_size,
             n_jobs=n_jobs,
             n_elements_to_validate=n_elements_to_validate,
             resume=resume,
